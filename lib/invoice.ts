@@ -17,7 +17,7 @@ export interface Invoice {
   date: string;
   paymentTerms: string;
   dueDate: string;
-  poNumber: string; taxId?: string; accent?: string;
+  poNumber: string; taxId?: string; accent?: string; docType?: "invoice" | "quote";
   items: LineItem[];
   notes: string;
   terms: string;

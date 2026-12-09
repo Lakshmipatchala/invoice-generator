@@ -2,10 +2,15 @@
 
 import { useEffect, useState } from "react";
 import {
-  CURRENCIES, Invoice, LineItem, Mode, fmtDate, loadHistory, money, newInvoice, newItem,
+  CURRENCIES, Invoice, LineItem, Mode, loadHistory, money, newInvoice, newItem,
   nextNumber, saveHistory, totals,
 } from "@/lib/invoice";
 import { downloadPdf } from "@/lib/pdf"; import { saveProfile, withProfile } from "@/lib/profile"; import MetaField from "@/components/MetaField"; import ClientPicker from "@/components/ClientPicker"; import AccentPicker from "@/components/AccentPicker"; import AuthButton from "@/components/AuthButton"; import { useCloudSync } from "@/lib/useCloudSync";
+import DocBar from "@/components/DocBar";
+import HistoryDrawer from "@/components/HistoryDrawer";
+import ProductsManager from "@/components/ProductsManager";
+import { Product, loadProducts, saveProducts } from "@/lib/products";
+import { DocType, docName, docTitle, docType, itemCatalog, nextDocNumber, quoteToInvoice } from "@/lib/docs";
 
 const DRAFT_KEY = "invoice-draft";
 const input = "w-full rounded border border-gray-300 px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none";
@@ -15,12 +20,17 @@ export default function Home() {
   const [inv, setInv] = useState<Invoice | null>(null);
   const [history, setHistory] = useState<Invoice[]>([]);
   const [showHistory, setShowHistory] = useState(false); const cloud = useCloudSync(setHistory);
+  const [toast, setToast] = useState("");
+  const [products, setProducts] = useState<Product[]>([]);
+  const [showItems, setShowItems] = useState(false);
+  const flash = (m: string) => { setToast(m); setTimeout(() => setToast(""), 2500); };
 
   // Load saved draft + history once in the browser
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
     const h = loadHistory();
     setHistory(h);
+    setProducts(loadProducts());
     try {
       const d = localStorage.getItem(DRAFT_KEY);
       setInv(d ? JSON.parse(d) : withProfile(newInvoice(nextNumber(h))));
@@ -38,6 +48,8 @@ export default function Home() {
   if (!inv) return <main className="p-10 text-gray-500">Loading…</main>;
 
   const t = totals(inv);
+  const catalog = itemCatalog(history, products);
+  const isSaved = history.some((h) => h.id === inv.id);
   const c = (v: number) => money(v, inv.currency);
   const set = <K extends keyof Invoice>(k: K, v: Invoice[K]) => setInv({ ...inv, [k]: v });
   const setItem = (id: string, patch: Partial<LineItem>) =>
@@ -51,15 +63,20 @@ export default function Home() {
     r.readAsDataURL(f);
   };
 
-  const onDownload = () => {
-    downloadPdf(inv); saveProfile(inv);
+  const onDownload = () => { downloadPdf(inv); saveDoc(); };
+
+  const saveDoc = () => {
+    saveProfile(inv);
     const saved = { ...inv, updatedAt: Date.now() };
-    const list = [saved, ...history.filter((h) => h.id !== inv.id)]; cloud.push(saved);
+    const list = [saved, ...history.filter((h) => h.id !== inv.id)]; cloud.push(saved); setInv(saved); flash(`${docName(inv)} #${inv.number} saved`);
     setHistory(list);
     saveHistory(list);
   };
 
-  const onNew = () => setInv(withProfile(newInvoice(nextNumber(history), inv.currency)));
+  const newDoc = (type: DocType) => setInv({ ...withProfile(newInvoice(nextDocNumber(history, type), inv.currency)), docType: type });
+  const onNew = () => newDoc(docType(inv));
+  const switchType = (type: DocType) => setInv({ ...inv, docType: type, number: String(nextDocNumber(history, type)) });
+  const convertToInvoice = () => { setInv(quoteToInvoice(inv, history)); flash("Copied into a new invoice. Save it to keep it."); };
 
   const onDelete = (id: string) => {
     const list = history.filter((h) => h.id !== id); cloud.remove(id);
@@ -72,10 +89,12 @@ export default function Home() {
       <header className="border-b bg-white">
         <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
           <span className="text-lg font-bold text-emerald-600">InvoiceMaker</span>
+          <datalist id="item-catalog">{catalog.map((k) => <option key={k.description} value={k.description} label={k.rate ? money(k.rate, inv.currency) : undefined} />)}</datalist>
           <nav className="flex gap-4 text-sm text-gray-600">
-            <AuthButton user={cloud.user} /><button onClick={onNew} className="hover:text-gray-900">New Invoice</button>
+            <AuthButton user={cloud.user} /><button onClick={() => newDoc("invoice")} className="hover:text-gray-900">New Invoice</button>
+            <button onClick={() => newDoc("quote")} className="hover:text-gray-900">New Quotation</button>
             <button onClick={() => setShowHistory(true)} className="hover:text-gray-900">
-              History ({history.length})
+              Saved ({history.length})
             </button>
           </nav>
         </div>
@@ -101,7 +120,7 @@ export default function Home() {
               )}
             </div>
             <div className="text-right">
-              <h1 className="text-4xl font-light tracking-wide">INVOICE</h1>
+              <h1 className="text-4xl font-light tracking-wide">{docTitle(inv)}</h1>
               <div className="mt-2 flex items-center justify-end gap-1">
                 <span className="text-gray-400">#</span>
                 <input className={`${input} w-32 text-right`} value={inv.number} onChange={(e) => set("number", e.target.value)} />
@@ -127,7 +146,7 @@ export default function Home() {
               {([
                 ["Date", "date", "date"],
                 ["Payment Terms", "paymentTerms", "text"],
-                ["Due Date", "dueDate", "date"],
+                [docType(inv) === "quote" ? "Valid Until" : "Due Date", "dueDate", "date"],
                 ["PO Number", "poNumber", "text"],
               ] as const).map(([lbl, key, type]) => (
                 <div key={key} className="grid grid-cols-[120px_1fr] items-center gap-2">
@@ -145,7 +164,7 @@ export default function Home() {
             </div>
             {inv.items.map((it) => (
               <div key={it.id} className="grid grid-cols-[1fr_90px_120px_120px_32px] items-center gap-2 border-b px-1 py-2">
-                <input className={input} placeholder="Description of item/service..." value={it.description} onChange={(e) => setItem(it.id, { description: e.target.value })} />
+                <input className={input} list="item-catalog" placeholder="Type or pick a saved item..." value={it.description} onChange={(e) => { const v = e.target.value; const hit = catalog.find((k) => k.description.toLowerCase() === v.trim().toLowerCase()); setItem(it.id, hit && it.description !== v ? { description: hit.description, rate: hit.rate || it.rate } : { description: v }); }} />
                 <input type="number" step="any" min="0" className={`${input} text-right`} value={it.quantity} onChange={(e) => setItem(it.id, { quantity: Number(e.target.value) || 0 })} />
                 <input type="number" step="any" min="0" className={`${input} text-right`} value={it.rate} onChange={(e) => setItem(it.id, { rate: Number(e.target.value) || 0 })} />
                 <span className="text-right text-sm">{c(it.quantity * it.rate)}</span>
@@ -154,6 +173,9 @@ export default function Home() {
             ))}
             <button onClick={() => set("items", [...inv.items, newItem()])} className="mt-3 rounded border border-emerald-500 px-3 py-1.5 text-sm text-emerald-600 hover:bg-emerald-50">
               + Line Item
+            </button>
+            <button onClick={() => setShowItems(true)} className="ml-2 mt-3 rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50">
+              ☰ Manage Items
             </button>
           </div>
 
@@ -182,18 +204,19 @@ export default function Home() {
                 {inv.shippingOn && <input type="number" step="any" min="0" className={`${input} w-32 text-right`} value={inv.shipping} onChange={(e) => set("shipping", Number(e.target.value) || 0)} />}
               </Row>
               <Row label="Total"><b>{c(t.total)}</b></Row>
-              <Row label="Amount Paid">
+              {docType(inv) === "invoice" && <><Row label="Amount Paid">
                 <input type="number" step="any" min="0" className={`${input} w-32 text-right`} value={inv.amountPaid} onChange={(e) => set("amountPaid", Number(e.target.value) || 0)} />
               </Row>
-              <Row label={<b>Balance Due</b>}><b className="text-lg">{c(t.balance)}</b></Row>
+              <Row label={<b>Balance Due</b>}><b className="text-lg">{c(t.balance)}</b></Row></>}
             </div>
           </div>
         </section>
 
         {/* ---------- Sidebar ---------- */}
         <aside className="space-y-4">
+          <DocBar inv={inv} saved={isSaved} onType={switchType} onSave={saveDoc} onConvert={convertToInvoice} />
           <button onClick={onDownload} className="w-full rounded bg-emerald-600 py-3 font-semibold text-white hover:bg-emerald-700">
-            ⬇ Download Invoice
+            ⬇ Download {docName(inv)}
           </button>
           <div>
             <p className={label}>Currency</p>
@@ -202,38 +225,22 @@ export default function Home() {
             </select>
           </div>
           <AccentPicker value={inv.accent} onChange={(c) => set("accent", c)} /><button onClick={() => { const u = downloadPdf(inv, true); if (u) window.open(u, "_blank"); }} className="w-full rounded border border-emerald-500 bg-white py-2 text-sm text-emerald-700 hover:bg-emerald-50">Preview PDF</button><button onClick={onNew} className="w-full rounded border border-gray-300 bg-white py-2 text-sm hover:bg-gray-50">
-            New Invoice
+            New {docName(inv)}
           </button>
-          <p className="text-xs text-gray-400">{cloud.user ? "Signed in: invoices are saved to your account." : "Free, no signup. Invoices, your logo and business details are saved in this browser."}</p>
+          <p className="text-xs text-gray-400">{cloud.user ? "Signed in: invoices and quotations are saved to your account." : "Free, no signup. Invoices, quotations, your logo and business details are saved in this browser."}</p>
         </aside>
       </main>
 
       {/* ---------- History drawer ---------- */}
       {showHistory && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/30" onClick={() => setShowHistory(false)}>
-          <div className="h-full w-full max-w-md overflow-y-auto bg-white p-6" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-lg font-semibold">Invoice History</h2>
-              <button onClick={() => setShowHistory(false)} className="text-2xl text-gray-400">×</button>
-            </div>
-            {history.length === 0 && <p className="text-sm text-gray-500">No saved invoices yet. Download one to save it here.</p>}
-            {history.map((h) => (
-              <div key={h.id} className="mb-3 rounded border p-3 text-sm">
-                <div className="flex justify-between">
-                  <b>#{h.number}</b>
-                  <span>{money(totals(h).total, h.currency)}</span>
-                </div>
-                <p className="truncate text-gray-500">{h.billTo.split("\n")[0] || "No client"} · {fmtDate(h.date)}</p>
-                <div className="mt-2 flex gap-3">
-                  <button className="text-emerald-600" onClick={() => { setInv(h); setShowHistory(false); }}>Open</button>
-                  <button className="text-gray-600" onClick={() => downloadPdf(h)}>Download</button>
-                  <button className="text-red-500" onClick={() => onDelete(h.id)}>Delete</button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        <HistoryDrawer history={history} currentId={inv.id} onClose={() => setShowHistory(false)}
+          onEdit={(h) => { setInv(h); setShowHistory(false); }} onDownload={(h) => downloadPdf(h)} onDelete={onDelete} />
       )}
+      {showItems && (
+        <ProductsManager products={products} onClose={() => setShowItems(false)}
+          onSave={(list) => { setProducts(list); saveProducts(list); flash("Items saved"); }} />
+      )}
+      {toast && <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-gray-900 px-5 py-2.5 text-sm text-white shadow-lg">✓ {toast}</div>}
     </div>
   );
 }

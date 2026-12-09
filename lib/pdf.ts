@@ -10,6 +10,7 @@ export function downloadPdf(inv: Invoice, preview = false) {
   const R = W - M;
   const m = (v: number) => money(v, inv.currency, true);
   const t = totals(inv);
+  const isQuote = inv.docType === "quote";
   let y = M;
 
   // Logo
@@ -24,7 +25,7 @@ export function downloadPdf(inv: Invoice, preview = false) {
 
   // Title
   doc.setFont("helvetica", "bold").setFontSize(28).setTextColor(17, 24, 39);
-  doc.text("INVOICE", R, y + 26, { align: "right" });
+  doc.text(isQuote ? "QUOTATION" : "INVOICE", R, y + 26, { align: "right" });
   doc.setFont("helvetica", "normal").setFontSize(12).setTextColor(107, 114, 128);
   doc.text(`# ${inv.number}`, R, y + 46, { align: "right" });
   y += 90;
@@ -36,7 +37,7 @@ export function downloadPdf(inv: Invoice, preview = false) {
   doc.setFont("helvetica", "normal").text(fromLines.slice(1), M, y + 13); if (inv.taxId) doc.text(`Tax ID: ${inv.taxId}`, M, y + 13 + (fromLines.length - 1) * 11.5);
 
   const meta: [string, string][] = (
-    [["Date:", fmtDate(inv.date)], ["Payment Terms:", inv.paymentTerms], ["Due Date:", fmtDate(inv.dueDate)], ["PO Number:", inv.poNumber]] as [string, string][]
+    [["Date:", fmtDate(inv.date)], ["Payment Terms:", inv.paymentTerms], [isQuote ? "Valid Until:" : "Due Date:", fmtDate(inv.dueDate)], ["PO Number:", inv.poNumber]] as [string, string][]
   ).filter(([, v]) => v);
   let my = y;
   for (const [k, v] of meta) {
@@ -46,8 +47,8 @@ export function downloadPdf(inv: Invoice, preview = false) {
   }
   doc.setFillColor(243, 244, 246).rect(R - 240, my - 4, 240, 24, "F");
   doc.setFont("helvetica", "bold").setFontSize(11);
-  doc.text("Balance Due:", R - 120, my + 12, { align: "right" });
-  doc.text(m(t.balance), R - 6, my + 12, { align: "right" });
+  doc.text(isQuote ? "Total:" : "Balance Due:", R - 120, my + 12, { align: "right" });
+  doc.text(m(isQuote ? t.total : t.balance), R - 6, my + 12, { align: "right" });
   doc.setFont("helvetica", "normal").setFontSize(10);
 
   y = Math.max(y + (fromLines.length + (inv.taxId ? 1 : 0)) * 13 + 24, my + 44);
@@ -85,8 +86,8 @@ export function downloadPdf(inv: Invoice, preview = false) {
   if (inv.taxMode !== "off") rows.push([`Tax${inv.taxMode === "percent" ? ` (${inv.tax}%)` : ""}:`, m(t.tax)]);
   if (inv.shippingOn) rows.push(["Shipping:", m(t.shipping)]);
   rows.push(["Total:", m(t.total), true]);
-  if (inv.amountPaid) rows.push(["Amount Paid:", m(inv.amountPaid)]);
-  rows.push(["Balance Due:", m(t.balance), true]);
+  if (inv.amountPaid && !isQuote) rows.push(["Amount Paid:", m(inv.amountPaid)]);
+  if (!isQuote) rows.push(["Balance Due:", m(t.balance), true]);
 
   if (y + rows.length * 18 > H - M) { doc.addPage(); y = M; }
   for (const [k, v, bold] of rows) {
@@ -108,5 +109,5 @@ export function downloadPdf(inv: Invoice, preview = false) {
     y += lines.length * 13 + 30;
   }
 
-  if (preview) return String(doc.output("bloburl")); doc.save(`Invoice-${inv.number || "draft"}.pdf`);
+  if (preview) return String(doc.output("bloburl")); doc.save(`${isQuote ? "Quotation" : "Invoice"}-${inv.number || "draft"}.pdf`);
 }
